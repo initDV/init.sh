@@ -97,8 +97,13 @@ class Workspace:
         return sorted(
             p.relative_to(self.root).as_posix()
             for p in self.root.glob(pattern)
-            if p.is_file()
+            if p.is_file() and not self._ignore(p.relative_to(self.root))
         )
+
+    @staticmethod
+    def _ignore(rel: Path) -> bool:
+        # Le dossier de session et les métadonnées ne sont pas des fichiers du projet.
+        return rel.parts[0] in (".studio", ".git")
 
     def tree(self) -> str:
         fichiers = self.list_files()
