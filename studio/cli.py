@@ -197,6 +197,7 @@ def _cmd_selftest(args: argparse.Namespace) -> int:
         print(f"Échec du contrat : {exc}", file=sys.stderr)
         return 1
     dump_contract(arch, workspace / CONTRACT_FILENAME)
+    store.update(projet=arch.name, version_contrat=arch.version)
     print(f"      Contrat {arch.name} (version {arch.version}) écrit.")
 
     print("[2/4] Exécution des agents + vérifications…")
