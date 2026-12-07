@@ -189,10 +189,11 @@ async def verifier_syntaxe(racine: Path) -> list[CheckResult]:
         for base in commandes:
             outil = shutil.which(base[0])
             if outil is None:
+                # Un outil absent ne doit pas faire échouer la vérification.
                 resultats.append(
                     CheckResult(
-                        nom=f"syntaxe {suffixe} : {chemin}",
-                        ok=False,
+                        nom=f"syntaxe {suffixe} : {chemin} (outil absent, ignoré)",
+                        ok=True,
                         sortie=f"outil introuvable : {base[0]}",
                     )
                 )

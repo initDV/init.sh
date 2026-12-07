@@ -173,9 +173,12 @@ Chaque jalon est **vérifiable** (critère d'acceptation concret).
 
 Le MVP (« une demande simple saisie au terminal → contrat validé → exécution →
 vérification → livraison, sans frais, avec arrêt et reprise ») est **atteint**
-par les jalons 0 à 9. Il reste à éprouver la boucle de bout en bout avec au
-moins une clé gratuite réelle (le sandbox n'a pas d'accès réseau vers les API
-LLM ; tous les tests utilisent des fournisseurs simulés).
+par les jalons 0 à 9.
+
+Un **test de bout en bout** est fourni : `studio selftest` (simulation complète
+sans réseau) et `studio selftest --reel` (ajoute un appel LLM réel si une clé
+est présente dans `.env`). Il reste à éprouver la boucle avec au moins une clé
+gratuite réelle (le sandbox n'a ni accès réseau vers les API LLM ni clé).
 
 ## 5. Ordre de réalisation recommandé
 

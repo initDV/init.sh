@@ -75,7 +75,17 @@ affiche le plan ; le fichier JSON fait foi.
 - **Périmètre non négociable** : toute écriture hors zone lève une exception.
 - **Économie de tokens** : chaque agent reçoit le contrat ciblé + sa tâche.
 
-## Tests
+## Test de bout en bout
+
+```bash
+# Sans clé : simulation complète (Architecte → agents → vérifications → reprise)
+studio selftest --workspace studio_out/selftest
+
+# Avec une clé dans .env : ajoute un appel LLM réel via le routeur
+studio selftest --reel --workspace studio_out/selftest
+```
+
+## Tests unitaires
 
 ```bash
 .venv/bin/pip install -e ".[dev]"

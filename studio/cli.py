@@ -1,14 +1,21 @@
-"""Interface en ligne de commande du studio (Jalons 0 à 5).
+"""Interface en ligne de commande du studio (Jalons 0 à 9).
 
-Commandes actuelles :
+Commandes principales :
     studio demande "..."   Soumettre une demande : l'Architecte produit le contrat,
                            le Boss le valide, ARCHITECTURE.json est écrit.
     studio run             Exécuter un contrat : les agents produisent les fichiers
-                           dans leur périmètre (Jalon 5).
-    studio info            Afficher la configuration détectée.
-    studio ask "..."       Tester un appel LLM via le routeur (Jalon 1).
+                           dans leur périmètre, le Boss vérifie.
+    studio selftest        Test de bout en bout (simulation, --reel pour un appel réel).
 
-Les commandes ``status``, ``logs`` et ``valider`` arriveront avec les jalons 6 et 7.
+Suivi :
+    studio plan            Ordonnancement d'un contrat
+    studio valider         Vérifier un projet sans exécuter
+    studio status          État du workspace et de la session
+    studio logs            Journal de session
+    studio watch           Visualisation web locale (Boss et agents au travail)
+    studio tui             Interface terminale (Textual)
+    studio ask "..."       Tester un appel LLM via le routeur
+    studio info            Configuration détectée
 """
 
 from __future__ import annotations
@@ -21,10 +28,11 @@ from pathlib import Path
 
 from studio import __version__
 from studio.config import load_config
-from studio.contract import CONTRACT_FILENAME, ContractError, load_contract
-from studio.orchestrator import planifier
-from studio.providers import ChatMessage, LLMError, build_router
+from studio.contract import CONTRACT_FILENAME, ContractError, dump_contract, load_contract
+from studio.orchestrator import elaborer_contrat, planifier
+from studio.providers import ChatMessage, LLMError, Router, build_router
 from studio.runner import executer_et_verifier
+from studio.simulation import SimulatedProvider
 from studio.session import (
     SessionStore,
     enregistrer_rapport,
@@ -167,6 +175,95 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0 if (report.ok and verification.ok) else 1
 
 
+def _cmd_selftest(args: argparse.Namespace) -> int:
+    """Test de bout en bout : simulation complète, puis appel réel si demandé."""
+    workspace = Path(args.workspace)
+    workspace.mkdir(parents=True, exist_ok=True)
+    store = SessionStore(workspace)
+    store.append("boss", "Selftest de bout en bout (simulation)")
+
+    router = Router([SimulatedProvider()])
+
+    print("[1/4] Architecte simulé — élaboration du contrat…")
+    try:
+        arch = asyncio.run(
+            elaborer_contrat(
+                "une page web de présentation (simulation)",
+                router,
+                log=logger_vers_store(store, "boss"),
+            )
+        )
+    except ContractError as exc:
+        print(f"Échec du contrat : {exc}", file=sys.stderr)
+        return 1
+    dump_contract(arch, workspace / CONTRACT_FILENAME)
+    print(f"      Contrat {arch.name} (version {arch.version}) écrit.")
+
+    print("[2/4] Exécution des agents + vérifications…")
+    report, verification = asyncio.run(
+        executer_et_verifier(
+            arch, str(workspace), router, log=logger_vers_store(store, "boss")
+        )
+    )
+    enregistrer_rapport(workspace, report)
+
+    print("[3/4] Reprise (tâches déjà réussies non relancées)…")
+    pre_done = {
+        tid for tid, s in report.statuses.items() if s.state == TaskState.DONE
+    }
+    report2, verification2 = asyncio.run(
+        executer_et_verifier(
+            arch,
+            str(workspace),
+            router,
+            log=logger_vers_store(store, "boss"),
+            pre_done=pre_done,
+        )
+    )
+
+    print("[4/4] Synthèse…")
+    ws = workspace / (arch.root if arch.root != "." else "")
+    fichiers = Workspace(ws, allow_all=True).list_files()
+    print(f"      Fichiers : {', '.join(fichiers) or '—'}")
+    print(
+        "      Simulation : "
+        + ("OK" if (report.ok and verification.ok) else "EN ÉCHEC")
+    )
+    print(
+        "      Reprise    : "
+        + ("OK" if (report2.ok and verification2.ok) else "EN ÉCHEC")
+    )
+    print(f"      Routeur    : {router.stats()}")
+
+    if args.reel:
+        cfg = load_config()
+        try:
+            router_reel = build_router(
+                cfg, cache_dir=str(cfg.resolved_cache_dir())
+            )
+        except LLMError as exc:
+            print(
+                f"\nAppel réel impossible : {exc}\n"
+                "Ajoutez une clé gratuite dans .env pour tester le routeur réel.",
+                file=sys.stderr,
+            )
+            return 2
+        print("\n[appel réel] Question au modèle…")
+        resultat = asyncio.run(
+            router_reel.complete(
+                [ChatMessage("user", "Dis bonjour en un mot.")], temperature=0.2
+            )
+        )
+        print(f"      Réponse : {resultat.text}")
+        print(
+            f"      [{resultat.provider} · {resultat.model} · "
+            f"entrée={resultat.input_tokens} sortie={resultat.output_tokens}]"
+        )
+
+    ok = report.ok and verification.ok and report2.ok and verification2.ok
+    return 0 if ok else 1
+
+
 def _cmd_watch(args: argparse.Namespace) -> int:
     """Sert la visualisation web locale (et exécute le contrat si ``--run``)."""
     from studio.web import servir
@@ -231,6 +328,14 @@ def _cmd_tui(args: argparse.Namespace) -> int:
     return 0
 
 
+def _formater_evenement(e: dict) -> str:
+    """Affiche ``[type] message`` sans doublon si le message porte déjà ``[type]``."""
+    prefix = f"[{e['type']}]"
+    message = str(e["message"])
+    doublon = message.lower().startswith(prefix.lower())
+    return message if doublon else f"{prefix} {message}"
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     """Affiche l'état d'un workspace (contrat, session, derniers événements)."""
     workspace = Path(args.workspace)
@@ -265,7 +370,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         print("\nDerniers événements :")
         for e in evenements:
             horodatage = time.strftime("%H:%M:%S", time.localtime(e["timestamp"]))
-            print(f"  [{horodatage}] [{e['type']}] {e['message']}")
+            print(f"  [{horodatage}] {_formater_evenement(e)}")
     return 0
 
 
@@ -278,7 +383,7 @@ def _cmd_logs(args: argparse.Namespace) -> int:
         return 0
     for e in evenements:
         horodatage = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e["timestamp"]))
-        print(f"[{horodatage}] [{e['type']}] {e['message']}")
+        print(f"[{horodatage}] {_formater_evenement(e)}")
     return 0
 
 
@@ -473,6 +578,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_tui = sub.add_parser("tui", help="Interface terminale (Textual)")
     p_tui.add_argument("--workspace", default=".", help="Répertoire du projet")
     p_tui.set_defaults(func=_cmd_tui)
+
+    p_selftest = sub.add_parser(
+        "selftest", help="Test de bout en bout (simulation, --reel pour un vrai appel)"
+    )
+    p_selftest.add_argument(
+        "--workspace",
+        default="studio_out/selftest",
+        help="Workspace du test (défaut : studio_out/selftest)",
+    )
+    p_selftest.add_argument(
+        "--reel",
+        action="store_true",
+        help="Tenter en plus un appel LLM réel (nécessite une clé)",
+    )
+    p_selftest.set_defaults(func=_cmd_selftest)
 
     return parser
 
