@@ -41,7 +41,27 @@ studio demande "une page web de présentation" --workspace studio_out/mon-projet
 
 # 2. Les agents exécutent, le Boss vérifie (fichiers, critères, syntaxe)
 studio run --workspace studio_out/mon-projet
+
+# Suivi
+studio plan --workspace studio_out/mon-projet    # ordonnancement des tâches
+studio status --workspace studio_out/mon-projet  # état de la session
+studio logs --workspace studio_out/mon-projet    # journal (Boss, agents, vérifs)
+studio valider --workspace studio_out/mon-projet # vérifier sans exécuter
+
+# Visualisation
+studio watch --workspace studio_out/mon-projet   # page web locale (port 8080)
+studio watch --run --workspace studio_out/mon-projet  # exécute + visualise
+studio tui --workspace studio_out/mon-projet     # TUI Textual (extra tui)
+
+# Reprise et gratuité
+studio run --reprendre --workspace studio_out/mon-projet   # ne relance que l'inachevé
+studio run --max-appels 20 --cache-dir ~/.cache/init-studio
 ```
+
+Le cache LLM persistant (défaut `~/.cache/init-studio`) réutilise les réponses
+identiques : une reprise après interruption ne rappelle pas l'API. Plusieurs
+clés par fournisseur (séparées par des virgules dans `.env`) sont utilisées en
+rotation automatique.
 
 `ARCHITECTURE.json` est généré dans le workspace et décrit le projet, les
 agents, les fichiers et les tâches. Le détail d'un contrat : `studio demande`

@@ -16,9 +16,9 @@
 | J4 Découpage | ✅ terminé | ordonnancement topologique, concurrence, suivi d'état |
 | J5 Agents + périmètre | ✅ terminé | Frontend/Logique/QA, workspace à périmètre durci (exception) |
 | J6 Vérifications | ✅ terminé | fichiers, critères d'acceptation, syntaxe, réaffectation bornée |
-| J7 Pilotage terminal | ⏳ partiel | `demande`, `run`, `info`, `ask` ; reprendre `status`/`logs`/`valider` |
-| J8 Visualisation | ⬜ à faire | TUI Textual, mini-web locale |
-| J9 Robustesse | ⬜ à faire | quotas, cache persistant, reprise après interruption |
+| J7 Pilotage terminal | ✅ terminé | `demande`, `run`, `plan`, `valider`, `status`, `logs`, session persistée |
+| J8 Visualisation | ✅ terminé | `studio watch` (mini-web stdlib), `studio tui` (Textual) |
+| J9 Robustesse | ✅ terminé | cache persistant, quotas, rotation de clés, `run --reprendre` |
 
 ---
 
@@ -168,6 +168,14 @@ Chaque jalon est **vérifiable** (critère d'acceptation concret).
 - Rejouabilité : reprise après interruption sans rappeler inutilement.
 - **Critère** : le coût reste nul sur une session typique ; une interruption
   permet une reprise.
+
+## 4bis. MVP
+
+Le MVP (« une demande simple saisie au terminal → contrat validé → exécution →
+vérification → livraison, sans frais, avec arrêt et reprise ») est **atteint**
+par les jalons 0 à 9. Il reste à éprouver la boucle de bout en bout avec au
+moins une clé gratuite réelle (le sandbox n'a pas d'accès réseau vers les API
+LLM ; tous les tests utilisent des fournisseurs simulés).
 
 ## 5. Ordre de réalisation recommandé
 
