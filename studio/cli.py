@@ -1,0 +1,446 @@
+"""Interface en ligne de commande du studio (Jalons 0 à 5).
+
+Commandes actuelles :
+    studio demande "..."   Soumettre une demande : l'Architecte produit le contrat,
+                           le Boss le valide, ARCHITECTURE.json est écrit.
+    studio run             Exécuter un contrat : les agents produisent les fichiers
+                           dans leur périmètre (Jalon 5).
+    studio info            Afficher la configuration détectée.
+    studio ask "..."       Tester un appel LLM via le routeur (Jalon 1).
+
+Les commandes ``status``, ``logs`` et ``valider`` arriveront avec les jalons 6 et 7.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+import time
+from pathlib import Path
+
+from studio import __version__
+from studio.config import load_config
+from studio.contract import CONTRACT_FILENAME, ContractError, load_contract
+from studio.orchestrator import planifier
+from studio.providers import ChatMessage, LLMError, build_router
+from studio.runner import executer_et_verifier
+from studio.session import (
+    SessionStore,
+    enregistrer_rapport,
+    logger_vers_store,
+)
+from studio.tasks import TaskState
+from studio.verifier import verifier_contrat
+from studio.workspace import Workspace
+
+
+def _cmd_demande(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    try:
+        router = build_router(cfg)
+    except LLMError as exc:
+        print(f"Erreur : {exc}", file=sys.stderr)
+        return 2
+
+    workspace = Path(args.workspace)
+    workspace.mkdir(parents=True, exist_ok=True)
+    store = SessionStore(workspace)
+    store.append("boss", f"Demande : {args.texte}")
+
+    print(f"Demande : {args.texte}")
+    try:
+        arch = asyncio.run(
+            planifier(
+                args.texte,
+                str(workspace),
+                router,
+                max_rounds=args.max_rounds,
+                log=logger_vers_store(store, "boss"),
+            )
+        )
+    except (LLMError, ContractError) as exc:
+        print(f"Échec : {exc}", file=sys.stderr)
+        store.append("boss", f"Échec : {exc}")
+        return 1
+    store.update(projet=arch.name, version_contrat=arch.version)
+
+    print()
+    print(f"Contrat : {arch.name} (version {arch.version})")
+    print(f"Stack   : {', '.join(arch.stack) or '—'}")
+    print(f"Agents  : {', '.join(a.name for a in arch.agents)}")
+    print(f"Fichiers: {len(arch.files)}")
+    for t in arch.tasks:
+        deps = f" (après {', '.join(t.depends_on)})" if t.depends_on else ""
+        print(f"  [{t.agent}] {t.id} — {t.title}{deps}")
+    return 0
+
+
+def _cmd_info(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    print(f"studio {__version__}")
+    print(f"Fournisseurs prioritaires : {', '.join(cfg.provider_priority)}")
+    if cfg.is_configured():
+        print(f"Fournisseurs configurés  : {', '.join(cfg.available_providers())}")
+    else:
+        print("Fournisseurs configurés  : aucun (ajoutez une clé dans .env)")
+    print(f"Niveau de log            : {cfg.log_level}")
+    return 0
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    workspace = Path(args.workspace)
+    contrat = workspace / args.contrat
+    try:
+        arch = load_contract(contrat)
+    except ContractError as exc:
+        print(f"Contrat invalide : {exc}", file=sys.stderr)
+        return 2
+
+    cfg = load_config()
+    try:
+        router = build_router(cfg)
+    except LLMError as exc:
+        print(f"Erreur : {exc}", file=sys.stderr)
+        return 2
+
+    store = SessionStore(workspace)
+    store.update(projet=arch.name, version_contrat=arch.version)
+    store.append("boss", f"Exécution de {arch.name} (version {arch.version})")
+
+    print(f"Exécution de {arch.name} (version {arch.version}) — {len(arch.tasks)} tâche(s)")
+    report, verification = asyncio.run(
+        executer_et_verifier(
+            arch,
+            str(workspace),
+            router,
+            concurrency=args.concurrence,
+            log=logger_vers_store(store, "boss"),
+        )
+    )
+
+    for tid, status in report.statuses.items():
+        marque = {
+            TaskState.DONE: "✔",
+            TaskState.FAILED: "✘",
+            TaskState.BLOCKED: "⊘",
+            TaskState.RUNNING: "…",
+            TaskState.PENDING: "·",
+        }.get(status.state, "?")
+        print(f"  {marque} {tid} ({status.state.value})")
+        if status.error:
+            print(f"      {status.error}")
+
+    print("\nVérifications :")
+    for check in verification.checks:
+        marque = "✔" if check.ok else "✘"
+        print(f"  {marque} {check.nom}")
+        if not check.ok and check.sortie.strip():
+            print(f"      {check.sortie.strip()[:300]}")
+
+    ws = workspace / (arch.root if arch.root != "." else "")
+    print(f"\nFichiers :\n{Workspace(ws, allow_all=True).tree()}")
+
+    enregistrer_rapport(workspace, report)
+    store.append(
+        "boss",
+        "Vérifications : " + ("OK" if verification.ok else "en échec"),
+    )
+    return 0 if (report.ok and verification.ok) else 1
+
+
+def _cmd_watch(args: argparse.Namespace) -> int:
+    """Sert la visualisation web locale (et exécute le contrat si ``--run``)."""
+    from studio.web import servir
+
+    workspace = Path(args.workspace)
+    arret = None
+    if args.run:
+        chemin = workspace / args.contrat
+        try:
+            arch = load_contract(chemin)
+        except ContractError as exc:
+            print(f"Contrat invalide : {exc}", file=sys.stderr)
+            return 2
+        cfg = load_config()
+        try:
+            router = build_router(cfg)
+        except LLMError as exc:
+            print(f"Erreur : {exc}", file=sys.stderr)
+            return 2
+
+        import threading
+
+        arret = threading.Event()
+
+        def job() -> None:
+            store = SessionStore(workspace)
+            store.append("boss", "Exécution lancée (watch)")
+            try:
+                asyncio.run(
+                    executer_et_verifier(
+                        arch,
+                        str(workspace),
+                        router,
+                        concurrency=args.concurrence,
+                        log=logger_vers_store(store, "boss"),
+                    )
+                )
+            finally:
+                store.append("boss", "Exécution terminée")
+
+        threading.Thread(target=job, daemon=True).start()
+
+    print(f"Visualisation : http://localhost:{args.port}  (Ctrl+C pour arrêter)")
+    try:
+        servir(workspace, args.port)
+    except KeyboardInterrupt:
+        print("\nArrêt du serveur.")
+    return 0
+
+
+def _cmd_tui(args: argparse.Namespace) -> int:
+    """Lance la TUI Textual (extra ``tui`` requis)."""
+    try:
+        from studio.tui import StudioApp
+    except ImportError:
+        print(
+            "Textual n'est pas installé : pip install -e \".[tui]\"",
+            file=sys.stderr,
+        )
+        return 2
+    StudioApp(args.workspace).run()
+    return 0
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    """Affiche l'état d'un workspace (contrat, session, derniers événements)."""
+    workspace = Path(args.workspace)
+    store = SessionStore(workspace)
+    session = store.load()
+
+    chemin = workspace / args.contrat
+    if chemin.exists():
+        try:
+            arch = load_contract(chemin)
+            print(f"Projet   : {arch.name} (version {arch.version})")
+            print(f"Stack    : {', '.join(arch.stack) or '—'}")
+            print(f"Agents   : {', '.join(a.name for a in arch.agents)}")
+            print(f"Tâches   : {len(arch.tasks)} — Fichiers : {len(arch.files)}")
+        except ContractError as exc:
+            print(f"Contrat  : invalide ({str(exc).splitlines()[0]})")
+    else:
+        print("Contrat  : absent")
+
+    ws = workspace
+    fichiers = Workspace(ws, allow_all=True).list_files()
+    print(f"Fichiers : {len(fichiers)} sur le disque")
+
+    rapport = session.get("dernier_rapport")
+    if rapport:
+        print(f"Dernier run : {'réussi' if rapport.get('ok') else 'en échec'}")
+    else:
+        print("Dernier run : aucun")
+
+    evenements = store.tail(5)
+    if evenements:
+        print("\nDerniers événements :")
+        for e in evenements:
+            horodatage = time.strftime("%H:%M:%S", time.localtime(e["timestamp"]))
+            print(f"  [{horodatage}] [{e['type']}] {e['message']}")
+    return 0
+
+
+def _cmd_logs(args: argparse.Namespace) -> int:
+    """Affiche le journal de session."""
+    store = SessionStore(args.workspace)
+    evenements = store.tail(args.n)
+    if not evenements:
+        print("Aucun événement.")
+        return 0
+    for e in evenements:
+        horodatage = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e["timestamp"]))
+        print(f"[{horodatage}] [{e['type']}] {e['message']}")
+    return 0
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    """Affiche l'ordonnancement d'un contrat sans l'exécuter."""
+    chemin = Path(args.workspace) / args.contrat
+    try:
+        arch = load_contract(chemin)
+    except ContractError as exc:
+        print(f"Contrat invalide : {exc}", file=sys.stderr)
+        return 2
+    from studio.tasks import topological_order
+
+    ordre = topological_order(arch.tasks)
+    print(f"Projet : {arch.name} (version {arch.version})")
+    print(f"Stack  : {', '.join(arch.stack) or '—'}")
+    for rang, tid in enumerate(ordre, start=1):
+        t = next(t for t in arch.tasks if t.id == tid)
+        deps = f" — après {', '.join(t.depends_on)}" if t.depends_on else ""
+        print(f"  {rang}. [{t.agent}] {t.id} : {t.title} ({', '.join(t.files)}){deps}")
+    return 0
+
+
+def _cmd_valider(args: argparse.Namespace) -> int:
+    """Vérifie un workspace déjà produit (sans exécuter les agents)."""
+    chemin = Path(args.workspace) / args.contrat
+    try:
+        arch = load_contract(chemin)
+    except ContractError as exc:
+        print(f"Contrat invalide : {exc}", file=sys.stderr)
+        return 2
+    rapport = asyncio.run(verifier_contrat(arch, args.workspace))
+    for check in rapport.checks:
+        marque = "✔" if check.ok else "✘"
+        print(f"  {marque} {check.nom}")
+        if not check.ok and check.sortie.strip():
+            print(f"      {check.sortie.strip()[:300]}")
+    print("Vérifications : " + ("OK" if rapport.ok else "en échec"))
+    return 0 if rapport.ok else 1
+
+
+def _cmd_ask(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    try:
+        router = build_router(cfg)
+    except LLMError as exc:
+        print(f"Erreur : {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = asyncio.run(
+            router.complete([ChatMessage("user", args.texte)], temperature=0.2)
+        )
+    except LLMError as exc:
+        print(f"Échec de l'appel : {exc}", file=sys.stderr)
+        return 1
+    print(result.text)
+    print(
+        f"\n[{result.provider} · {result.model} · "
+        f"entrée={result.input_tokens} sortie={result.output_tokens} · "
+        f"{result.latency_ms:.0f} ms]",
+        file=sys.stderr,
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="studio",
+        description=(
+            "Studio de développement piloté par une équipe d'agents IA, "
+            "à partir d'un contrat ARCHITECTURE.json."
+        ),
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"studio {__version__}"
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_demande = sub.add_parser(
+        "demande", help="Soumettre une demande (créer une page, un script...)"
+    )
+    p_demande.add_argument("texte", help="Description du projet à réaliser")
+    p_demande.add_argument(
+        "--workspace",
+        default="studio_out",
+        help="Répertoire du projet cible (défaut : studio_out)",
+    )
+    p_demande.add_argument(
+        "--max-rounds",
+        type=int,
+        default=3,
+        help="Tours de correction maximum (défaut : 3)",
+    )
+    p_demande.set_defaults(func=_cmd_demande)
+
+    p_info = sub.add_parser("info", help="Afficher la configuration détectée")
+    p_info.set_defaults(func=_cmd_info)
+
+    p_ask = sub.add_parser(
+        "ask", help="Tester un appel LLM via le routeur (nécessite une clé)"
+    )
+    p_ask.add_argument("texte", help="Question à poser au modèle")
+    p_ask.set_defaults(func=_cmd_ask)
+
+    p_run = sub.add_parser("run", help="Exécuter un contrat ARCHITECTURE.json")
+    p_run.add_argument(
+        "--workspace",
+        default=".",
+        help="Répertoire contenant le contrat et les fichiers (défaut : .)",
+    )
+    p_run.add_argument(
+        "--contrat",
+        default=CONTRACT_FILENAME,
+        help="Nom du contrat dans le workspace (défaut : ARCHITECTURE.json)",
+    )
+    p_run.add_argument(
+        "--concurrence",
+        type=int,
+        default=2,
+        help="Tâches simultanées maximum (défaut : 2)",
+    )
+    p_run.set_defaults(func=_cmd_run)
+
+    p_plan = sub.add_parser("plan", help="Afficher l'ordonnancement d'un contrat")
+    p_plan.add_argument("--workspace", default=".", help="Répertoire du projet")
+    p_plan.add_argument(
+        "--contrat", default=CONTRACT_FILENAME, help="Nom du contrat"
+    )
+    p_plan.set_defaults(func=_cmd_plan)
+
+    p_valider = sub.add_parser(
+        "valider", help="Vérifier un projet déjà produit (sans exécuter)"
+    )
+    p_valider.add_argument("--workspace", default=".", help="Répertoire du projet")
+    p_valider.add_argument(
+        "--contrat", default=CONTRACT_FILENAME, help="Nom du contrat"
+    )
+    p_valider.set_defaults(func=_cmd_valider)
+
+    p_status = sub.add_parser("status", help="État du workspace et de la session")
+    p_status.add_argument("--workspace", default=".", help="Répertoire du projet")
+    p_status.add_argument(
+        "--contrat", default=CONTRACT_FILENAME, help="Nom du contrat"
+    )
+    p_status.set_defaults(func=_cmd_status)
+
+    p_logs = sub.add_parser("logs", help="Journal de session")
+    p_logs.add_argument("--workspace", default=".", help="Répertoire du projet")
+    p_logs.add_argument("-n", type=int, default=50, help="Nombre de lignes")
+    p_logs.set_defaults(func=_cmd_logs)
+
+    p_watch = sub.add_parser(
+        "watch", help="Visualisation web locale (Boss et agents au travail)"
+    )
+    p_watch.add_argument("--workspace", default=".", help="Répertoire du projet")
+    p_watch.add_argument("--port", type=int, default=8080, help="Port (défaut 8080)")
+    p_watch.add_argument(
+        "--run", action="store_true", help="Exécuter le contrat en même temps"
+    )
+    p_watch.add_argument("--contrat", default=CONTRACT_FILENAME, help="Nom du contrat")
+    p_watch.add_argument("--concurrence", type=int, default=2)
+    p_watch.set_defaults(func=_cmd_watch)
+
+    p_tui = sub.add_parser("tui", help="Interface terminale (Textual)")
+    p_tui.add_argument("--workspace", default=".", help="Répertoire du projet")
+    p_tui.set_defaults(func=_cmd_tui)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except KeyboardInterrupt:  # pragma: no cover - interruption utilisateur
+        print("\nInterrompu.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

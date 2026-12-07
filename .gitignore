@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Secrets / locale
+.env
+.env.local
+
+# Sorties du studio (projets générés, logs)
+studio_out/
+*.log
+.DS_Store
