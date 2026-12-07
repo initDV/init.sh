@@ -12,7 +12,7 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterable
 
 from studio.contract import Architecture, TaskSpec
 
@@ -109,6 +109,7 @@ class TaskQueue:
         concurrency: int = 2,
         log: Log | None = None,
         on_state: Callable[[str, TaskState], None] | None = None,
+        pre_done: Iterable[str] = (),
     ) -> None:
         if concurrency < 1:
             raise ValueError("concurrence >= 1 requise")
@@ -117,8 +118,18 @@ class TaskQueue:
         self.concurrency = concurrency
         self.log = log or (lambda _: None)
         self.on_state = on_state
+        self._pre_done = set(pre_done)
+        maintenant = time.time()
         self.report = ExecutionReport(
-            statuses={tid: TaskStatus(id=tid) for tid in self.tasks}
+            statuses={
+                tid: TaskStatus(
+                    id=tid,
+                    state=TaskState.DONE if tid in self._pre_done else TaskState.PENDING,
+                    started_at=maintenant if tid in self._pre_done else None,
+                    ended_at=maintenant if tid in self._pre_done else None,
+                )
+                for tid in self.tasks
+            }
         )
 
     def _set_state(self, tid: str, state: TaskState, *, error: str | None = None) -> None:
@@ -149,7 +160,7 @@ class TaskQueue:
 
     async def run(self, worker: Worker) -> ExecutionReport:
         """Exécute toutes les tâches. Retourne le rapport (``ok`` = tout DONE)."""
-        pending: set[str] = set(self.tasks)
+        pending: set[str] = set(self.tasks) - self._pre_done
         running: dict[asyncio.Task, str] = {}
         try:
             return await self._boucle(pending, running, worker)

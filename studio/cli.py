@@ -29,6 +29,7 @@ from studio.session import (
     SessionStore,
     enregistrer_rapport,
     logger_vers_store,
+    resumer_rapport,
 )
 from studio.tasks import TaskState
 from studio.verifier import verifier_contrat
@@ -38,7 +39,11 @@ from studio.workspace import Workspace
 def _cmd_demande(args: argparse.Namespace) -> int:
     cfg = load_config()
     try:
-        router = build_router(cfg)
+        router = build_router(
+            cfg,
+            cache_dir=args.cache_dir or str(cfg.resolved_cache_dir()),
+            max_calls=args.max_appels,
+        )
     except LLMError as exc:
         print(f"Erreur : {exc}", file=sys.stderr)
         return 2
@@ -99,10 +104,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     cfg = load_config()
     try:
-        router = build_router(cfg)
+        router = build_router(
+            cfg,
+            cache_dir=args.cache_dir or str(cfg.resolved_cache_dir()),
+            max_calls=args.max_appels,
+        )
     except LLMError as exc:
         print(f"Erreur : {exc}", file=sys.stderr)
         return 2
+
+    pre_done: set[str] = set()
+    if args.reprendre:
+        rapport = resumer_rapport(workspace)
+        taches = (rapport or {}).get("tasks", {})
+        pre_done = {tid for tid, s in taches.items() if s.get("state") == "done"}
+        if pre_done:
+            print(f"Reprise : {len(pre_done)} tâche(s) déjà réussie(s) non relancée(s).")
 
     store = SessionStore(workspace)
     store.update(projet=arch.name, version_contrat=arch.version)
@@ -116,6 +133,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             router,
             concurrency=args.concurrence,
             log=logger_vers_store(store, "boss"),
+            pre_done=pre_done,
         )
     )
 
@@ -355,6 +373,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=3,
         help="Tours de correction maximum (défaut : 3)",
     )
+    p_demande.add_argument(
+        "--cache-dir",
+        default=None,
+        help="Répertoire du cache LLM persistant (défaut : ~/.cache/init-studio)",
+    )
+    p_demande.add_argument(
+        "--max-appels",
+        type=int,
+        default=None,
+        help="Plafond d'appels LLM pour cette session",
+    )
     p_demande.set_defaults(func=_cmd_demande)
 
     p_info = sub.add_parser("info", help="Afficher la configuration détectée")
@@ -382,6 +411,22 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=2,
         help="Tâches simultanées maximum (défaut : 2)",
+    )
+    p_run.add_argument(
+        "--reprendre",
+        action="store_true",
+        help="Ne pas relancer les tâches déjà réussies au dernier run",
+    )
+    p_run.add_argument(
+        "--cache-dir",
+        default=None,
+        help="Répertoire du cache LLM persistant (défaut : ~/.cache/init-studio)",
+    )
+    p_run.add_argument(
+        "--max-appels",
+        type=int,
+        default=None,
+        help="Plafond d'appels LLM pour cette session",
     )
     p_run.set_defaults(func=_cmd_run)
 

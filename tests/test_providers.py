@@ -8,11 +8,14 @@ import pytest
 from studio.config import Config
 from studio.providers import (
     ChatMessage,
+    ChatResult,
     GoogleProvider,
     GroqProvider,
+    LLMProvider,
     NoProviderAvailable,
     OpenRouterProvider,
     ProviderError,
+    QuotaTracker,
     ResponseCache,
     Router,
     build_router,
@@ -169,11 +172,38 @@ def test_build_router_sans_config_leve_erreur():
 def test_build_router_avec_config():
     config = Config(
         provider_priority=("groq", "google"),
-        api_keys={"groq": "k1", "google": "k2"},
+        api_keys={"groq": ["k1"], "google": ["k2"]},
         models={"groq": "g", "google": "gem"},
     )
     router = build_router(config)
     assert [p.name for p in router.providers] == ["groq", "google"]
+
+
+def test_rotation_de_cles():
+    config = Config(
+        provider_priority=("groq",),
+        api_keys={"groq": ["k1", "k2", "k3"]},
+        models={"groq": "g"},
+    )
+    router = build_router(config)
+    assert [p.name for p in router.providers] == ["groq#1", "groq#2", "groq#3"]
+
+
+async def test_quota_bloque_au_dela_du_plafond():
+    class Fake(LLMProvider):
+        name = "fake"
+        model = "m"
+
+        async def complete(self, messages, *, temperature=0.2, max_tokens=None, use_cache=True):
+            return ChatResult(text="ok", provider=self.name, model=self.model)
+
+    router = Router([Fake()], quota=QuotaTracker(max_calls=2))
+    messages = [ChatMessage("user", "compte")]
+    await router.complete(messages)
+    await router.complete(messages)
+    with pytest.raises(NoProviderAvailable):
+        await router.complete(messages)
+    assert router.quota.stats()["total"] == 2
 
 
 def test_response_cache_key_stable():

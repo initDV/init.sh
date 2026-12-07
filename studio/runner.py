@@ -34,6 +34,7 @@ async def executer_contrat(
     concurrency: int = 2,
     log: Log | None = None,
     feedback: dict[str, list[str]] | None = None,
+    pre_done: set[str] | None = None,
 ) -> ExecutionReport:
     """Exécute toutes les tâches du contrat et écrit les fichiers produits.
 
@@ -55,7 +56,9 @@ async def executer_contrat(
             ecrits.append(chemin)
         return {"agent": task.agent, "fichiers": ecrits}
 
-    queue = TaskQueue(contract.tasks, concurrency=concurrency, log=log)
+    queue = TaskQueue(
+        contract.tasks, concurrency=concurrency, log=log, pre_done=pre_done or set()
+    )
     return await queue.run(worker)
 
 
@@ -68,6 +71,7 @@ async def executer_et_verifier(
     max_repairs: int = 2,
     timeout: float = 30.0,
     log: Log | None = None,
+    pre_done: set[str] | None = None,
 ) -> tuple[ExecutionReport, Any]:
     """Exécute, vérifie, puis réaffecte les tâches fautives (boucle bornée).
 
@@ -89,6 +93,7 @@ async def executer_et_verifier(
             concurrency=concurrency,
             log=log,
             feedback=feedback,
+            pre_done=pre_done or set(),
         )
         verification = await verifier_contrat(
             contract, workspace_root, timeout=timeout

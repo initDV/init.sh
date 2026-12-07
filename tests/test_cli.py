@@ -60,7 +60,7 @@ def test_demande_sans_fournisseur(capsys):
 def test_demande_planifie_et_ecrit_le_contrat(capsys, tmp_path, monkeypatch):
     monkeypatch.setattr(
         "studio.cli.build_router",
-        lambda cfg: Router([_FakeProvider(_contrat_json())]),
+        lambda cfg, **kw: Router([_FakeProvider(_contrat_json())]),
     )
     code = main(
         [

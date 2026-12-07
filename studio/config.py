@@ -33,24 +33,43 @@ DEFAULT_MODELS: dict[str, str] = {
 DEFAULT_PRIORITY = ("groq", "openrouter", "google")
 
 
+def split_keys(raw: str) -> list[str]:
+    """Découpe plusieurs clés séparées par des virgules, espaces ou points-virgules."""
+    import re
+
+    return [k for k in re.split(r"[,;\s]+", raw.strip()) if k]
+
+
 @dataclass(frozen=True)
 class Config:
-    """Configuration immuable du studio."""
+    """Configuration immuable du studio.
+
+    ``api_keys`` associe un fournisseur à une **liste** de clés : le routeur
+    utilise la première, puis en cas d'échec (429/401) bascule sur la suivante
+    (rotation gratuite).
+    """
 
     provider_priority: tuple[str, ...] = DEFAULT_PRIORITY
-    api_keys: dict[str, str] = field(default_factory=dict)
+    api_keys: dict[str, list[str]] = field(default_factory=dict)
     models: dict[str, str] = field(default_factory=dict)
     log_level: str = "INFO"
+    cache_dir: str = ""
+    max_calls: int | None = None
     env_loaded: bool = False
 
     def available_providers(self) -> tuple[str, ...]:
-        """Fournisseurs configurés (clé présente), dans l'ordre de priorité."""
+        """Fournisseurs configurés (au moins une clé), dans l'ordre de priorité."""
         return tuple(
             p for p in self.provider_priority if self.api_keys.get(p)
         )
 
     def is_configured(self) -> bool:
         return bool(self.available_providers())
+
+    def resolved_cache_dir(self) -> Path:
+        if self.cache_dir:
+            return Path(self.cache_dir)
+        return Path.home() / ".cache" / "init-studio"
 
 
 def load_config(env_file: str | os.PathLike[str] | None = None) -> Config:
@@ -67,21 +86,28 @@ def load_config(env_file: str | os.PathLike[str] | None = None) -> Config:
         p.strip() for p in priority_raw.split(",") if p.strip()
     ) or DEFAULT_PRIORITY
 
-    api_keys: dict[str, str] = {}
+    api_keys: dict[str, list[str]] = {}
     models: dict[str, str] = {}
     for provider in priority:
         if provider not in PROVIDER_ENVS:
             continue
         key_env, model_env = PROVIDER_ENVS[provider]
-        key = os.getenv(key_env, "").strip()
-        if key:
-            api_keys[provider] = key
+        cles = split_keys(os.getenv(key_env, ""))
+        if cles:
+            api_keys[provider] = cles
         models[provider] = os.getenv(model_env, "").strip() or DEFAULT_MODELS[provider]
+
+    max_calls: int | None = None
+    brut = os.getenv("STUDIO_MAX_CALLS", "").strip()
+    if brut.isdigit():
+        max_calls = int(brut)
 
     return Config(
         provider_priority=priority,
         api_keys=api_keys,
         models=models,
         log_level=os.getenv("STUDIO_LOG_LEVEL", "INFO").strip() or "INFO",
+        cache_dir=os.getenv("STUDIO_CACHE_DIR", "").strip(),
+        max_calls=max_calls,
         env_loaded=loaded,
     )

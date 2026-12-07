@@ -19,6 +19,7 @@ import hashlib
 import json
 import time
 from abc import ABC, abstractmethod
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -331,18 +332,26 @@ class GoogleProvider(LLMProvider):
 class GroqProvider(OpenAICompatibleProvider):
     name = "groq"
 
-    def __init__(self, api_key: str, model: str, **kwargs: Any) -> None:
+    def __init__(
+        self, api_key: str, model: str, *, name: str | None = None, **kwargs: Any
+    ) -> None:
         super().__init__(
-            "groq", api_key, model, "https://api.groq.com/openai/v1", **kwargs
+            name or "groq",
+            api_key,
+            model,
+            "https://api.groq.com/openai/v1",
+            **kwargs,
         )
 
 
 class OpenRouterProvider(OpenAICompatibleProvider):
     name = "openrouter"
 
-    def __init__(self, api_key: str, model: str, **kwargs: Any) -> None:
+    def __init__(
+        self, api_key: str, model: str, *, name: str | None = None, **kwargs: Any
+    ) -> None:
         super().__init__(
-            "openrouter",
+            name or "openrouter",
             api_key,
             model,
             "https://openrouter.ai/api/v1",
@@ -356,6 +365,29 @@ class OpenRouterProvider(OpenAICompatibleProvider):
 # --------------------------------------------------------------------------- #
 
 
+@dataclass
+class QuotaTracker:
+    """Compteur d'appels avec plafond optionnel (gratuité maîtrisée)."""
+
+    max_calls: int | None = None
+    calls: dict[str, int] = field(default_factory=dict)
+
+    def allow(self) -> bool:
+        if self.max_calls is None:
+            return True
+        return sum(self.calls.values()) < self.max_calls
+
+    def record(self, provider: str) -> None:
+        self.calls[provider] = self.calls.get(provider, 0) + 1
+
+    def stats(self) -> dict[str, Any]:
+        return {
+            "max_calls": self.max_calls,
+            "total": sum(self.calls.values()),
+            "par_provider": dict(self.calls),
+        }
+
+
 class Router:
     """Ordonnance les fournisseurs et bascule automatiquement en cas d'échec."""
 
@@ -365,12 +397,14 @@ class Router:
         *,
         cache: ResponseCache | None = None,
         max_attempts: int | None = None,
+        quota: QuotaTracker | None = None,
     ) -> None:
         self.providers = list(providers)
         if not self.providers:
             raise ValueError("au moins un fournisseur est requis")
         self.cache = cache or ResponseCache()
         self.max_attempts = max_attempts or len(self.providers)
+        self.quota = quota
         self.calls: dict[str, int] = {}
         self.failures: dict[str, int] = {}
 
@@ -389,6 +423,15 @@ class Router:
                 break
             attempts += 1
             self.calls[provider.name] = self.calls.get(provider.name, 0) + 1
+            if self.quota is not None:
+                if not self.quota.allow():
+                    self.failures[provider.name] = self.failures.get(provider.name, 0) + 1
+                    errors.append(
+                        f"[{provider.name}] quota atteint "
+                        f"({self.quota.max_calls} appels)"
+                    )
+                    continue
+                self.quota.record(provider.name)
             key = ResponseCache.key(
                 messages, provider.model, temperature=temperature, max_tokens=max_tokens
             )
@@ -418,6 +461,7 @@ class Router:
             "calls": dict(self.calls),
             "failures": dict(self.failures),
             "cache": self.cache.stats(),
+            "quota": self.quota.stats() if self.quota else None,
         }
 
 
@@ -426,21 +470,46 @@ class Router:
 # --------------------------------------------------------------------------- #
 
 
-def build_router(config: Config) -> Router:
-    """Construit le routeur à partir de la configuration (fournisseurs configurés)."""
+def build_router(
+    config: Config,
+    *,
+    cache: ResponseCache | None = None,
+    cache_dir: str | None = None,
+    max_calls: int | None = None,
+) -> Router:
+    """Construit le routeur à partir de la configuration.
+
+    - **Rotation de clés** : chaque clé configurée devient un fournisseur ; la
+      bascule profite ainsi de toutes les clés gratuites.
+    - **Cache** : en mémoire par défaut, persistant si ``cache_dir`` est fourni.
+    - **Quota** : plafond d'appels si ``max_calls`` (ou ``STUDIO_MAX_CALLS``).
+    """
     providers: list[LLMProvider] = []
+    classes = {
+        "groq": GroqProvider,
+        "openrouter": OpenRouterProvider,
+        "google": GoogleProvider,
+    }
     for name in config.available_providers():
-        key = config.api_keys[name]
+        cles = config.api_keys[name]
         model = config.models.get(name, "")
-        if name == "groq":
-            providers.append(GroqProvider(api_key=key, model=model))
-        elif name == "openrouter":
-            providers.append(OpenRouterProvider(api_key=key, model=model))
-        elif name == "google":
-            providers.append(GoogleProvider(name="google", api_key=key, model=model))
+        cls = classes.get(name)
+        if cls is None:
+            continue
+        for index, cle in enumerate(cles, start=1):
+            label = name if len(cles) == 1 else f"{name}#{index}"
+            providers.append(cls(api_key=cle, model=model, name=label))
+
     if not providers:
         raise NoProviderAvailable(
             "aucun fournisseur n'est configuré : renseignez une clé dans .env "
             "(STUDIO_GROQ_API_KEY, STUDIO_OPENROUTER_API_KEY ou STUDIO_GOOGLE_API_KEY)"
         )
-    return Router(providers)
+
+    if cache is None and cache_dir is not None:
+        from studio.cache import FileResponseCache
+
+        cache = FileResponseCache(Path(cache_dir) / "llm.json")
+
+    quota = QuotaTracker(max_calls=max_calls if max_calls is not None else config.max_calls)
+    return Router(providers, cache=cache, quota=quota)

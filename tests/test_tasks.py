@@ -90,6 +90,22 @@ async def test_etats_suivis_par_callback():
 
 
 @pytest.mark.asyncio
+async def test_pre_done_saute_les_taches():
+    tasks = [_tache("a"), _tache("b", ["a"])]
+    parcours: list[str] = []
+
+    async def worker(t: TaskSpec):
+        parcours.append(t.id)
+        return t.id
+
+    queue = TaskQueue(tasks, concurrency=1, pre_done={"a"})
+    report = await queue.run(worker)
+    assert report.ok
+    assert report.statuses["a"].state == TaskState.DONE
+    assert parcours == ["b"]
+
+
+@pytest.mark.asyncio
 async def test_annulation_propagee():
     queue = TaskQueue([_tache("a")], concurrency=1)
 
