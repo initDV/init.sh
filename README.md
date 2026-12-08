@@ -52,6 +52,7 @@ studio valider --workspace studio_out/mon-projet # vérifier sans exécuter
 studio watch --workspace studio_out/mon-projet   # page web locale (port 8080)
 studio watch --run --workspace studio_out/mon-projet  # exécute + visualise
 studio tui --workspace studio_out/mon-projet     # TUI Textual (extra tui)
+#   r = Relancer · p = Reprendre · v = Valider · q = Quitter
 
 # La page web affiche les tâches (état en direct) et permet de
 # « Relancer » ou « Reprendre » l'exécution depuis le navigateur.

@@ -204,13 +204,42 @@ def test_tui_se_construit(tmp_path):
 
     import asyncio
 
+    from textual.widgets import Label
+
     from studio.tui import StudioApp
 
     async def scenario():
         app = StudioApp(tmp_path)
         async with app.run_test() as pilot:
             await pilot.pause()
-            return app.sub_title
+            label = app.query_one("#statut", Label)
+            touches = {b.key for b in app.BINDINGS}
+            return str(label.content), touches
 
-    titre = asyncio.run(scenario())
-    assert "p" in titre
+    statut, touches = asyncio.run(scenario())
+    assert "p" in statut
+    assert {"r", "p", "v", "q"} <= touches
+
+
+def test_tui_validation_sans_contrat(tmp_path):
+    pytest.importorskip("textual")
+
+    import asyncio
+
+    from studio.tui import StudioApp
+
+    async def scenario():
+        app = StudioApp(tmp_path)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("v")
+            for _ in range(50):
+                await pilot.pause()
+                if not app.en_cours:
+                    break
+            return app.message
+
+    message = asyncio.run(scenario())
+    assert "vérification impossible" in message
+    assert "introuvable" in message or "invalide" in message or "absent" in message
+
