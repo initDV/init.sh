@@ -94,7 +94,11 @@ agent générique portant ce nom.
 - **Périmètre non négociable** : toute écriture hors zone lève une exception.
 - **Économie de tokens** : chaque agent reçoit le contrat ciblé + sa tâche.
 
-## Test de bout en bout
+## Vérification avant un appel réel (ne affiche jamais les clés)
+studio diagnostic            # clés présentes + modèle + joignabilité TLS
+studio selftest --reel       # appel LLM réel via le routeur (bascule, cache)
+
+# Test de bout en bout
 
 ```bash
 # Sans clé : simulation complète (Architecte → agents → vérifications → reprise)

@@ -48,6 +48,11 @@ from studio.workspace import Workspace
 
 
 def _cmd_demande(args: argparse.Namespace) -> int:
+    workspace = Path(args.workspace)
+    workspace.mkdir(parents=True, exist_ok=True)
+    store = SessionStore(workspace)
+    store.append("boss", f"Demande : {args.texte}")
+
     cfg = _config(args)
     try:
         router = build_router(
@@ -57,12 +62,8 @@ def _cmd_demande(args: argparse.Namespace) -> int:
         )
     except LLMError as exc:
         print(f"Erreur : {exc}", file=sys.stderr)
+        store.append("boss", f"Échec : {exc}")
         return 2
-
-    workspace = Path(args.workspace)
-    workspace.mkdir(parents=True, exist_ok=True)
-    store = SessionStore(workspace)
-    store.append("boss", f"Demande : {args.texte}")
 
     print(f"Demande : {args.texte}")
     try:
@@ -373,6 +374,42 @@ def _formater_evenement(e: dict) -> str:
     return message if doublon else f"{prefix} {message}"
 
 
+def _cmd_diagnostic(args: argparse.Namespace) -> int:
+    """Vérifie clés (sans les afficher) et joignabilité des fournisseurs."""
+    from studio.health import diagnostic
+
+    cfg = _config(args)
+    resultats = diagnostic(cfg)
+    if not resultats:
+        print("Aucun fournisseur dans la priorité configurée.")
+        return 1
+
+    for r in resultats:
+        cle = f"présente ({r.cle_longueur} car.)" if r.cle_presente else "absente"
+        if r.joignable is None:
+            reseau = "hôte inconnu"
+        elif r.joignable:
+            reseau = "joignable"
+        else:
+            reseau = f"bloqué ({r.detail})"
+        print(f"  {r.name:<12} clé={cle:<24} modèle={r.modele:<32} {r.hote:<36} {reseau}")
+
+    if not cfg.is_configured():
+        print(
+            "\nAucune clé configurée. Copiez .env.example vers .env et renseignez "
+            "STUDIO_GROQ_API_KEY, STUDIO_OPENROUTER_API_KEY ou STUDIO_GOOGLE_API_KEY."
+        )
+        return 1
+    if any(r.joignable is False for r in resultats):
+        print(
+            "\nAu moins un fournisseur est injoignable depuis cette machine "
+            "(réseau, proxy ou pare-feu)."
+        )
+        return 1
+    print("\nDiagnostic : prêt pour un appel réel.")
+    return 0
+
+
 def _cmd_projets(args: argparse.Namespace) -> int:
     """Liste les projets enregistrés (ou en retire un)."""
     registry = _registry(args)
@@ -656,6 +693,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Tenter en plus un appel LLM réel (nécessite une clé)",
     )
     p_selftest.set_defaults(func=_cmd_selftest)
+
+    p_diag = sub.add_parser(
+        "diagnostic", help="Vérifier clés et joignabilité (sans afficher les clés)"
+    )
+    p_diag.set_defaults(func=_cmd_diagnostic)
 
     p_projets = sub.add_parser("projets", help="Projets enregistrés")
     p_projets.add_argument(
