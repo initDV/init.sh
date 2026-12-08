@@ -53,6 +53,9 @@ studio watch --workspace studio_out/mon-projet   # page web locale (port 8080)
 studio watch --run --workspace studio_out/mon-projet  # exécute + visualise
 studio tui --workspace studio_out/mon-projet     # TUI Textual (extra tui)
 
+# La page web affiche les tâches (état en direct) et permet de
+# « Relancer » ou « Reprendre » l'exécution depuis le navigateur.
+
 # Reprise et gratuité
 studio run --reprendre --workspace studio_out/mon-projet   # ne relance que l'inachevé
 studio run --max-appels 20 --cache-dir ~/.cache/init-studio
@@ -66,6 +69,13 @@ rotation automatique.
 `ARCHITECTURE.json` est généré dans le workspace et décrit le projet, les
 agents, les fichiers et les tâches. Le détail d'un contrat : `studio demande`
 affiche le plan ; le fichier JSON fait foi.
+
+## Agents disponibles
+
+Le registre associe le nom d'un agent du contrat à une spécialité :
+`frontend` (HTML/CSS), `logic`/`js` (JavaScript), `backend`/`python` (Python),
+`docs` (documentation), `qa`/`style` (qualité). Tout autre nom devient un
+agent générique portant ce nom.
 
 ## Principes
 

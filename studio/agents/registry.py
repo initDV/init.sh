@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from studio.agents.backend import BackendAgent
 from studio.agents.base import Agent
+from studio.agents.docs import DocsAgent
 from studio.agents.frontend import FrontendAgent
 from studio.agents.logic import LogicAgent
 from studio.agents.qa import QAAgent
@@ -18,7 +20,13 @@ _SPECIALISTS = {
     "logique": LogicAgent,
     "logique/js": LogicAgent,
     "js": LogicAgent,
-    "backend": LogicAgent,
+    "script": LogicAgent,
+    "backend": BackendAgent,
+    "python": BackendAgent,
+    "api": BackendAgent,
+    "docs": DocsAgent,
+    "documentation": DocsAgent,
+    "readme": DocsAgent,
     "qa": QAAgent,
     "style": QAAgent,
     "test": QAAgent,
