@@ -13,10 +13,59 @@ Feuille de route : [ROADMAP.md](ROADMAP.md)
 
 ## Installation
 
+**Prérequis** : Linux, Python 3.11+, `pip`. Optionnel : `node` (vérifie les
+`.js`), `python3` (vérifie les `.py`).
+
+```bash
+# Depuis la racine du dépôt
+bash install.sh
+```
+
+Le script crée `.venv`, installe le studio (avec les extras `dev` et `tui`),
+copie `.env.example` vers `.env`, puis affiche la marche à suivre. Équivalent
+manuel :
+
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e .
-cp .env.example .env   # renseignez au moins une clé gratuite
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install -e ".[dev,tui]"
+cp .env.example .env
+```
+
+## Clés gratuites (une suffit)
+
+Renseignez dans `.env` (jamais dans le chat, jamais versionné) :
+
+| Fournisseur | Variable | Inscription |
+|---|---|---|
+| Groq | `STUDIO_GROQ_API_KEY` | https://console.groq.com/keys |
+| OpenRouter | `STUDIO_OPENROUTER_API_KEY` | https://openrouter.ai/keys |
+| Google AI Studio | `STUDIO_GOOGLE_API_KEY` | https://aistudio.google.com/apikey |
+
+Plusieurs clés pour un même fournisseur (séparées par des virgules) sont
+utilisées en rotation automatique.
+
+## Tester
+
+```bash
+# 1. Vérifier la configuration (les clés ne sont jamais affichées)
+.venv/bin/studio diagnostic
+
+# 2. Boucle complète simulée, sans réseau ni clé (Architecte → agents → vérifs)
+.venv/bin/studio selftest
+
+# 3. Appel modèle réel à travers le routeur (nécessite une clé)
+.venv/bin/studio selftest --reel
+
+# 4. Un vrai projet, de bout en bout
+.venv/bin/studio demande "une page web de présentation" --workspace studio_out/demo
+.venv/bin/studio run --workspace studio_out/demo
+.venv/bin/studio valider --workspace studio_out/demo
+.venv/bin/studio watch --workspace studio_out/demo     # dashboard web
+.venv/bin/studio tui --workspace studio_out/demo       # TUI (r, p, v, q)
+
+# 5. Tests unitaires
+.venv/bin/pytest
 ```
 
 ## Configuration (gratuite)
