@@ -186,8 +186,8 @@ gratuite réelle (le sandbox n'a ni accès réseau vers les API LLM ni clé).
 |---|---|---|
 | Agents Backend/Python et Documentation | ✅ fait | `BackendAgent`, `DocsAgent`, registre étendu |
 | Dashboard web enrichi | ✅ fait | tâches en direct, boutons Relancer / Reprendre (`POST /api/action`) |
+| Projets multiples | ✅ fait | registre persisté, `studio projets`, `--state-dir` |
 | TUI enrichie (commandes clavier) | ⬜ possible | valider, reprendre, navigation |
-| Projets multiples / file de demandes | ⬜ possible | plusieurs contrats, priorités |
 
 ## 5. Ordre de réalisation recommandé
 

@@ -26,11 +26,14 @@ import sys
 import time
 from pathlib import Path
 
+from dataclasses import replace
+
 from studio import __version__
-from studio.config import load_config
+from studio.config import Config, load_config
 from studio.contract import CONTRACT_FILENAME, ContractError, dump_contract, load_contract
 from studio.orchestrator import elaborer_contrat, planifier
 from studio.providers import ChatMessage, LLMError, Router, build_router
+from studio.projects import ProjectRegistry
 from studio.runner import executer_et_verifier
 from studio.simulation import SimulatedProvider
 from studio.session import (
@@ -45,7 +48,7 @@ from studio.workspace import Workspace
 
 
 def _cmd_demande(args: argparse.Namespace) -> int:
-    cfg = load_config()
+    cfg = _config(args)
     try:
         router = build_router(
             cfg,
@@ -77,6 +80,7 @@ def _cmd_demande(args: argparse.Namespace) -> int:
         store.append("boss", f"Échec : {exc}")
         return 1
     store.update(projet=arch.name, version_contrat=arch.version)
+    _enregistrer_projet(args, arch.name, workspace, arch.version)
 
     print()
     print(f"Contrat : {arch.name} (version {arch.version})")
@@ -90,7 +94,7 @@ def _cmd_demande(args: argparse.Namespace) -> int:
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
-    cfg = load_config()
+    cfg = _config(args)
     print(f"studio {__version__}")
     print(f"Fournisseurs prioritaires : {', '.join(cfg.provider_priority)}")
     if cfg.is_configured():
@@ -98,6 +102,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     else:
         print("Fournisseurs configurés  : aucun (ajoutez une clé dans .env)")
     print(f"Niveau de log            : {cfg.log_level}")
+    print(f"Répertoire d'état        : {cfg.resolved_state_dir()}")
     return 0
 
 
@@ -110,7 +115,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"Contrat invalide : {exc}", file=sys.stderr)
         return 2
 
-    cfg = load_config()
+    cfg = _config(args)
     try:
         router = build_router(
             cfg,
@@ -168,6 +173,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     print(f"\nFichiers :\n{Workspace(ws, allow_all=True).tree()}")
 
     enregistrer_rapport(workspace, report)
+    _enregistrer_projet(
+        args,
+        arch.name,
+        workspace,
+        arch.version,
+        dernier_run=("réussi" if (report.ok and verification.ok) else "échec"),
+    )
     store.append(
         "boss",
         "Vérifications : " + ("OK" if verification.ok else "en échec"),
@@ -198,6 +210,7 @@ def _cmd_selftest(args: argparse.Namespace) -> int:
         return 1
     dump_contract(arch, workspace / CONTRACT_FILENAME)
     store.update(projet=arch.name, version_contrat=arch.version)
+    _enregistrer_projet(args, arch.name, workspace, arch.version, dernier_run="simulation OK")
     print(f"      Contrat {arch.name} (version {arch.version}) écrit.")
 
     print("[2/4] Exécution des agents + vérifications…")
@@ -237,7 +250,7 @@ def _cmd_selftest(args: argparse.Namespace) -> int:
     print(f"      Routeur    : {router.stats()}")
 
     if args.reel:
-        cfg = load_config()
+        cfg = _config(args)
         try:
             router_reel = build_router(
                 cfg, cache_dir=str(cfg.resolved_cache_dir())
@@ -278,7 +291,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         except ContractError as exc:
             print(f"Contrat invalide : {exc}", file=sys.stderr)
             return 2
-        cfg = load_config()
+        cfg = _config(args)
         try:
             router = build_router(cfg)
         except LLMError as exc:
@@ -329,12 +342,56 @@ def _cmd_tui(args: argparse.Namespace) -> int:
     return 0
 
 
+def _config(args: argparse.Namespace) -> Config:
+    """Configuration effective, avec ``--state-dir`` prioritaire."""
+    cfg = load_config()
+    if getattr(args, "state_dir", None):
+        cfg = replace(cfg, state_dir=args.state_dir)
+    return cfg
+
+
+def _registry(args: argparse.Namespace) -> ProjectRegistry:
+    return ProjectRegistry(config=_config(args))
+
+
+def _enregistrer_projet(
+    args: argparse.Namespace, nom: str, workspace: Path, version: int | None, dernier_run: str | None = None
+) -> None:
+    try:
+        _registry(args).enregistrer(
+            nom, str(workspace), version=version, dernier_run=dernier_run
+        )
+    except Exception:
+        pass  # le registre ne doit jamais bloquer une exécution
+
+
 def _formater_evenement(e: dict) -> str:
     """Affiche ``[type] message`` sans doublon si le message porte déjà ``[type]``."""
     prefix = f"[{e['type']}]"
     message = str(e["message"])
     doublon = message.lower().startswith(prefix.lower())
     return message if doublon else f"{prefix} {message}"
+
+
+def _cmd_projets(args: argparse.Namespace) -> int:
+    """Liste les projets enregistrés (ou en retire un)."""
+    registry = _registry(args)
+    if args.retirer:
+        if registry.retirer(args.retirer):
+            print(f"Projet '{args.retirer}' retiré du registre.")
+        else:
+            print(f"Projet '{args.retirer}' introuvable.")
+    projets = registry.lister()
+    if not projets:
+        print("Aucun projet enregistré.")
+        return 0
+    print(f"{len(projets)} projet(s) :")
+    for p in projets:
+        version = f"v{p.version}" if p.version is not None else "?"
+        etat = p.dernier_run or "aucun run"
+        print(f"  • {p.name} ({version}) — {p.workspace}")
+        print(f"      dernier run : {etat}")
+    return 0
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
@@ -427,7 +484,7 @@ def _cmd_valider(args: argparse.Namespace) -> int:
 
 
 def _cmd_ask(args: argparse.Namespace) -> int:
-    cfg = load_config()
+    cfg = _config(args)
     try:
         router = build_router(cfg)
     except LLMError as exc:
@@ -460,6 +517,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--version", action="version", version=f"studio {__version__}"
+    )
+    parser.add_argument(
+        "--state-dir",
+        default=None,
+        help="Répertoire d'état (cache, registre) — défaut : ~/.cache/init-studio",
     )
 
     sub = parser.add_subparsers(dest="command", required=True)
@@ -594,6 +656,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Tenter en plus un appel LLM réel (nécessite une clé)",
     )
     p_selftest.set_defaults(func=_cmd_selftest)
+
+    p_projets = sub.add_parser("projets", help="Projets enregistrés")
+    p_projets.add_argument(
+        "--retirer", default=None, help="Retirer un projet du registre"
+    )
+    p_projets.set_defaults(func=_cmd_projets)
+
+    # ``--state-dir`` est accepté avant ou après la sous-commande.
+    # SUPPRESS : ne pas écraser la valeur du parser principal si absent ici.
+    for subparser in sub.choices.values():
+        subparser.add_argument(
+            "--state-dir",
+            default=argparse.SUPPRESS,
+            help="Répertoire d'état (cache, registre)",
+        )
 
     return parser
 

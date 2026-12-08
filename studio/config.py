@@ -7,6 +7,7 @@ sont lues depuis l'environnement ou un fichier ``.env`` à la racine.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,8 +36,6 @@ DEFAULT_PRIORITY = ("groq", "openrouter", "google")
 
 def split_keys(raw: str) -> list[str]:
     """Découpe plusieurs clés séparées par des virgules, espaces ou points-virgules."""
-    import re
-
     return [k for k in re.split(r"[,;\s]+", raw.strip()) if k]
 
 
@@ -54,22 +53,26 @@ class Config:
     models: dict[str, str] = field(default_factory=dict)
     log_level: str = "INFO"
     cache_dir: str = ""
+    state_dir: str = ""
     max_calls: int | None = None
     env_loaded: bool = False
 
-    def available_providers(self) -> tuple[str, ...]:
-        """Fournisseurs configurés (au moins une clé), dans l'ordre de priorité."""
-        return tuple(
-            p for p in self.provider_priority if self.api_keys.get(p)
-        )
-
-    def is_configured(self) -> bool:
-        return bool(self.available_providers())
+    def resolved_state_dir(self) -> Path:
+        if self.state_dir:
+            return Path(self.state_dir)
+        return Path.home() / ".cache" / "init-studio"
 
     def resolved_cache_dir(self) -> Path:
         if self.cache_dir:
             return Path(self.cache_dir)
-        return Path.home() / ".cache" / "init-studio"
+        return self.resolved_state_dir()
+
+    def available_providers(self) -> tuple[str, ...]:
+        """Fournisseurs configurés (au moins une clé), dans l'ordre de priorité."""
+        return tuple(p for p in self.provider_priority if self.api_keys.get(p))
+
+    def is_configured(self) -> bool:
+        return bool(self.available_providers())
 
 
 def load_config(env_file: str | os.PathLike[str] | None = None) -> Config:
@@ -108,6 +111,7 @@ def load_config(env_file: str | os.PathLike[str] | None = None) -> Config:
         models=models,
         log_level=os.getenv("STUDIO_LOG_LEVEL", "INFO").strip() or "INFO",
         cache_dir=os.getenv("STUDIO_CACHE_DIR", "").strip(),
+        state_dir=os.getenv("STUDIO_STATE_DIR", "").strip(),
         max_calls=max_calls,
         env_loaded=loaded,
     )

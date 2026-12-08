@@ -59,7 +59,15 @@ studio tui --workspace studio_out/mon-projet     # TUI Textual (extra tui)
 # Reprise et gratuité
 studio run --reprendre --workspace studio_out/mon-projet   # ne relance que l'inachevé
 studio run --max-appels 20 --cache-dir ~/.cache/init-studio
+
+# Projets multiples
+studio projets                      # registre des projets (nom, version, dernier run)
+studio projets --retirer demo       # retire un projet du registre
+studio --state-dir /tmp/etat ...    # isole cache + registre
 ```
+
+Chaque `demande`/`run`/`selftest` enregistre automatiquement le projet dans le
+registre (par défaut `~/.cache/init-studio/projects.json`).
 
 Le cache LLM persistant (défaut `~/.cache/init-studio`) réutilise les réponses
 identiques : une reprise après interruption ne rappelle pas l'API. Plusieurs
